@@ -1,5 +1,41 @@
 # Changelog — acme-dns-rust
 
+## [1.3.0] / acme-dns-client-rust [1.1.0] — 2026-12-16
+
+This release introduces **Post-Quantum Cryptography (TLS 1.3 ML-KEM)** across both the server (`acme-dns-rust`) and CLI client (`acme-dns-client-rust`), removes legacy `ring`/`openssl` TLS backends, eliminates panics on startup/shutdown in `main.rs`, resolves all reported RustSec advisories, and modernizes codebase idioms under Rust 2024.
+
+### 🔐 Post-Quantum Cryptography (NIST FIPS 203)
+- **Unified PQC TLS 1.3 Provider (`src/tls.rs`, `aws-lc-rs` + `prefer-post-quantum`)**: Configured `rustls` (`0.23.49`), `tokio-rustls` (`0.26.6`), `rustls-acme` (`0.11` with `aws-lc-rs`), `rcgen`, and `sqlx-core` (`0.9.1`) to use `aws-lc-rs` instead of `ring`, prioritizing hybrid post-quantum key exchange groups:
+  1. `X25519MLKEM768` (primary)
+  2. `SECP256R1MLKEM768` (secondary PQC fallback)
+  3. Classical groups (`X25519`, `SECP256R1`, `SECP384R1`) for backward compatibility.
+- **PQC Client Transport (`acme-dns-client-rust`)**: Migrated `reqwest` from `native-tls`/OpenSSL to `rustls-tls-webpki-roots-no-provider` with the same `aws-lc-rs` PQC `CryptoProvider`, ensuring post-quantum key exchange for `/register` and `/update` API calls.
+- **Boot Observability**: `acme-dns-rust` logs the active `kx_groups` list at startup (`TLS 1.3 Post-Quantum enabled — kx_groups: [...]`).
+
+### 🔒 Security & Supply Chain Hardening
+- **Zero Vulnerabilities (`cargo audit`)**: Upgraded `hickory-server` / `hickory-net` / `hickory-proto` / `hickory-resolver` (`0.26.1 -> 0.26.4`), `sqlx-*` / `libsqlite3-sys` (`0.30.1 -> 0.40.0`, resolving **RUSTSEC-2026-0459**), `serde_json` (`1.0.151 -> 1.0.157`), `url` (`2.5.8 -> 2.5.9`), `rustix` (`1.1.4 -> 1.1.6`), and `serde`/`pin-project-lite` (eliminating all yanked crates).
+- **TLS Security Fixes (`rustls` upgraded to `0.23.49`)**:
+  - Resolves **RUSTSEC-2026-0346**: Prevents `Debug` implementations on client session values from exposing TLS secrets.
+  - Resolves **RUSTSEC-2026-0347**: Mitigates application data leaks to outer servers upon Encrypted Client Hello (ECH) rejection.
+  - Resolves **RUSTSEC-2026-0348**: Fixes excessive Brotli certificate decompression allocations (up to 1 GiB) before authentication.
+  - Resolves **RUSTSEC-2026-0349**: Fixes unauthenticated ServerHello connection downgrades to classical key exchange.
+- **Certificate Verification & Root Store Hardening (`rustls-webpki >= 0.103.16`, `webpki-roots >= 1.0.11`)**:
+  - Resolves **RUSTSEC-2026-0382**: Ensures untrusted intermediate certificates are not accepted during chain validation.
+  - Resolves **RUSTSEC-2026-0381**: Removes trust for untrusted emSign intermediate certificates.
+- **Async Runtime I/O Safety (`tokio >= 1.54.1`)**:
+  - Resolves **RUSTSEC-2026-0386**: Eliminates I/O safety invariant violation in `AsyncFd::new` and related constructors.
+- **Zero Panics in `main.rs` Startup & Signal Handling**: Replaced `.expect()` calls on Prometheus recorder installation and Unix `SIGTERM` registration with explicit error propagation and logging.
+
+### 🏗️ Code Quality & Rust 2024 Modernization
+- **Idiomatic Prefix Stripping (`dns.rs`, `main.rs`)**: Replaced manual index slicing on `auth.` prefix with `strip_prefix()`.
+- **Tuple Pattern Matching & Let Chains (`dns.rs`, `api.rs`, `main.rs`)**: Eliminated nested `if let` blocks in favor of collapsed conditions and functional parsing via `.and_then()` and `.is_some_and()`.
+- **Pre-Delivery Gate Compliance**: Verified cleanly with zero warnings under `cargo fmt --all`, `cargo check --workspace`, and `cargo clippy --workspace -- -D warnings`.
+
+### 🧪 Tests
+- Added unit tests in `src/tls.rs` and `acme-dns-client-rust/src/main.rs` verifying `X25519MLKEM768` prioritization and `SECP256R1MLKEM768` availability in both the custom provider and `aws_lc_rs::default_provider()` used by `rustls-acme`.
+
+---
+
 ## [1.2.4] — 2026-08-27
 
 This release introduces concurrency hardening and protection against race conditions under parallel loads.

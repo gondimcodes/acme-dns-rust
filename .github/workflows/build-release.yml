@@ -68,7 +68,7 @@ jobs:
         with:
           usesh: true
           prepare: |
-            pkg install -y rust sqlite3 postgresql15-client
+            pkg install -y rust cmake gmake sqlite3 postgresql15-client
           run: |
             cargo build --release
             cd acme-dns-client-rust && cargo build --release

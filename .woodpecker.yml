@@ -5,13 +5,16 @@ steps:
   test:
     image: rust:latest
     commands:
+      - apt-get update && apt-get install -y --no-install-recommends cmake
       - cargo test --workspace -j 1
+      - cd acme-dns-client-rust && cargo test -j 1
     when:
       event: [push, pull_request]
 
   build:
     image: rust:latest
     commands:
+      - apt-get update && apt-get install -y --no-install-recommends cmake
       - cargo build --release
       - cd acme-dns-client-rust && cargo build --release && cd ..
       - mkdir -p dist

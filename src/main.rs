@@ -1,13 +1,19 @@
-use acme_dns_rust::{config::Config, db::DbPool, dns::AcmeDnsHandler, api::{AppState, create_router}, auth};
+use acme_dns_rust::{
+    api::{AppState, create_router},
+    auth,
+    config::Config,
+    db::DbPool,
+    dns::AcmeDnsHandler,
+};
 use clap::Parser;
 use cli::{Cli, Commands, UserAction};
-use std::sync::Arc;
-use std::net::SocketAddr;
-use tokio::net::{UdpSocket, TcpListener};
 use hickory_server::Server;
-use tracing::{info, error};
-use tracing_subscriber::FmtSubscriber;
 use metrics_exporter_prometheus::PrometheusBuilder;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tokio::net::{TcpListener, UdpSocket};
+use tracing::{error, info};
+use tracing_subscriber::FmtSubscriber;
 
 mod cli;
 
@@ -39,6 +45,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("Starting acme-dns-rust v{}", env!("CARGO_PKG_VERSION"));
     info!("Using config: {}", config_path);
 
+    let kx_groups = acme_dns_rust::tls::install_pqc_crypto_provider()?;
+    info!(
+        "TLS 1.3 Post-Quantum enabled — kx_groups: [{}]",
+        kx_groups.join(", ")
+    );
+
     // Initialize DB
     let db = Arc::new(DbPool::new(&config).await?);
 
@@ -55,8 +67,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let domain_str = dns_handler.own_domain.to_string();
     let domain_normalized = domain_str.trim_end_matches('.');
-    if domain_normalized.starts_with("auth.") {
-        let base_domain_str = format!("{}.", &domain_normalized[5..]);
+    if let Some(stripped) = domain_normalized.strip_prefix("auth.") {
+        let base_domain_str = format!("{}.", stripped);
         if let Ok(base_name) = hickory_server::proto::rr::Name::from_str(&base_domain_str) {
             let base_domain_lower = hickory_server::proto::rr::LowerName::new(&base_name);
             catalog.upsert(base_domain_lower, vec![Arc::new(dns_handler.clone())]);
@@ -65,7 +77,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut dns_server = Server::new(catalog);
 
-    let listen_addrs: Vec<SocketAddr> = config.general.listen
+    let listen_addrs: Vec<SocketAddr> = config
+        .general
+        .listen
         .split(',')
         .map(|s| s.trim().parse())
         .collect::<Result<_, _>>()?;
@@ -83,7 +97,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut api_addrs = Vec::new();
     for (i, ip_str) in api_ips.iter().enumerate() {
         if let Ok(ip) = ip_str.parse::<std::net::IpAddr>() {
-            let port_str = api_ports.get(i).or_else(|| api_ports.first()).unwrap_or(&"443");
+            let port_str = api_ports
+                .get(i)
+                .or_else(|| api_ports.first())
+                .unwrap_or(&"443");
             if let Ok(port) = port_str.parse::<u16>() {
                 api_addrs.push(SocketAddr::new(ip, port));
             }
@@ -94,18 +111,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ARQ-05: initialise Prometheus recorder
-    let metrics_handle = Arc::new(
-        PrometheusBuilder::new()
-            .install_recorder()
-            .expect("Failed to install Prometheus recorder"),
-    );
+    let metrics_handle = Arc::new(PrometheusBuilder::new().install_recorder()?);
 
     // Spawn Database Orphan Account Cleaner if enabled
     if config.api.cleanup_orphans {
         let db_clone = Arc::clone(&db);
         let timeout_secs = config.api.orphan_timeout_mins as i64 * 60;
         tokio::spawn(async move {
-            info!("Starting background database cleaner loop (orphan timeout: {} minutes)", timeout_secs / 60);
+            info!(
+                "Starting background database cleaner loop (orphan timeout: {} minutes)",
+                timeout_secs / 60
+            );
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(300)); // Run every 5 minutes
             loop {
                 interval.tick().await;
@@ -148,12 +164,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let cert_file = config.api.tls_cert_fullchain.clone().unwrap_or_default();
                     let key_file = config.api.tls_cert_privkey.clone().unwrap_or_default();
                     info!("Loading TLS certificates from {}", cert_file);
-                    if let (Ok(certs), Ok(keys)) = (std::fs::read(&cert_file), std::fs::read(&key_file)) {
+                    if let (Ok(certs), Ok(keys)) =
+                        (std::fs::read(&cert_file), std::fs::read(&key_file))
+                    {
                         match axum_server::tls_rustls::RustlsConfig::from_pem(certs, keys).await {
                             Ok(rustls_config) => {
                                 info!("HTTPS API listening on {}", api_addr);
                                 if let Err(e) = axum_server::bind_rustls(api_addr, rustls_config)
-                                    .serve(api_router.into_make_service()).await
+                                    .serve(api_router.into_make_service())
+                                    .await
                                 {
                                     error!("HTTPS error on {}: {}", api_addr, e);
                                 }
@@ -168,7 +187,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     use rustls_acme::{AcmeConfig, caches::DirCache};
                     use tokio_stream::StreamExt;
                     let staging = config.api.tls == "letsencryptstaging";
-                    let cache_dir = config.api.acme_cache_dir.clone().unwrap_or_else(|| "api-certs".to_string());
+                    let cache_dir = config
+                        .api
+                        .acme_cache_dir
+                        .clone()
+                        .unwrap_or_else(|| "api-certs".to_string());
                     let contact_email = config.api.notification_email.clone().unwrap_or_default();
                     info!("ACME Let's Encrypt (staging: {}) on {}", staging, api_addr);
                     let mut acme_config = AcmeConfig::new([config.general.domain.clone()])
@@ -179,7 +202,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     let listener = match tokio::net::TcpListener::bind(api_addr).await {
                         Ok(l) => l,
-                        Err(e) => { error!("Bind failed {}: {}", api_addr, e); return; }
+                        Err(e) => {
+                            error!("Bind failed {}: {}", api_addr, e);
+                            return;
+                        }
                     };
                     let mut tls_incoming = acme_config.tokio_incoming(
                         tokio_stream::wrappers::TcpListenerStream::new(listener),
@@ -193,14 +219,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 tokio::spawn(async move {
                                     let io = hyper_util::rt::TokioIo::new(tls_stream);
                                     // SEG-06: no unwrap() on service creation
-                                    let service = match tower::Service::call(&mut make_svc_clone.clone(), ()).await {
-                                        Ok(s) => s,
-                                        Err(e) => { error!("Service creation failed: {:?}", e); return; }
-                                    };
-                                    let hyper_service = hyper_util::service::TowerToHyperService::new(service);
+                                    let service =
+                                        match tower::Service::call(&mut make_svc_clone.clone(), ())
+                                            .await
+                                        {
+                                            Ok(s) => s,
+                                            Err(e) => {
+                                                error!("Service creation failed: {:?}", e);
+                                                return;
+                                            }
+                                        };
+                                    let hyper_service =
+                                        hyper_util::service::TowerToHyperService::new(service);
                                     if let Err(e) = hyper_util::server::conn::auto::Builder::new(
-                                        hyper_util::rt::TokioExecutor::new()
-                                    ).serve_connection(io, hyper_service).await {
+                                        hyper_util::rt::TokioExecutor::new(),
+                                    )
+                                    .serve_connection(io, hyper_service)
+                                    .await
+                                    {
                                         error!("TLS connection error: {:?}", e);
                                     }
                                 });
@@ -213,7 +249,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     info!("HTTP API listening on {}", api_addr);
                     let listener = match TcpListener::bind(api_addr).await {
                         Ok(l) => l,
-                        Err(e) => { error!("Bind failed {}: {}", api_addr, e); return; }
+                        Err(e) => {
+                            error!("Bind failed {}: {}", api_addr, e);
+                            return;
+                        }
                     };
                     if let Err(e) = axum::serve(listener, api_router).await {
                         error!("HTTP error on {}: {}", api_addr, e);
@@ -225,17 +264,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let api_task = tokio::spawn(async move {
-        for t in api_tasks { let _ = t.await; }
+        for t in api_tasks {
+            let _ = t.await;
+        }
     });
 
     // ARQ-02: graceful shutdown — SIGTERM (systemd) + SIGINT (Ctrl-C)
     #[cfg(unix)]
     let shutdown = async {
-        use tokio::signal::unix::{signal, SignalKind};
-        let mut sigterm = signal(SignalKind::terminate()).expect("SIGTERM handler failed");
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = match signal(SignalKind::terminate()) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                error!("Failed to register SIGTERM handler: {}", e);
+                None
+            }
+        };
+        let sigterm_recv = async {
+            if let Some(ref mut s) = sigterm {
+                s.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
         tokio::select! {
             _ = tokio::signal::ctrl_c() => info!("SIGINT received, shutting down..."),
-            _ = sigterm.recv() => info!("SIGTERM received, shutting down..."),
+            _ = sigterm_recv => info!("SIGTERM received, shutting down..."),
         }
     };
     #[cfg(not(unix))]
@@ -253,7 +307,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn run_user_command(action: UserAction, config: Config) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_user_command(
+    action: UserAction,
+    config: Config,
+) -> Result<(), Box<dyn std::error::Error>> {
     let db = DbPool::new(&config).await?;
 
     let admin_hash_opt = db.get_admin_password_hash().await?;
@@ -274,18 +331,25 @@ async fn run_user_command(action: UserAction, config: Config) -> Result<(), Box<
     match action {
         UserAction::List => {
             let users = db.list_users().await?;
-            println!("{:<38} | {:<38} | {:<19} | {:<11}", "Username", "Subdomain", "Created At", "Has Updated");
+            println!(
+                "{:<38} | {:<38} | {:<19} | {:<11}",
+                "Username", "Subdomain", "Created At", "Has Updated"
+            );
             println!("{}", "-".repeat(116));
             for u in users {
-                println!("{:<38} | {:<38} | {:<19} | {:<11}", u.username, u.subdomain, u.created_at, if u.has_updated { "Yes" } else { "No" });
+                println!(
+                    "{:<38} | {:<38} | {:<19} | {:<11}",
+                    u.username,
+                    u.subdomain,
+                    u.created_at,
+                    if u.has_updated { "Yes" } else { "No" }
+                );
             }
         }
-        UserAction::Delete { username } => {
-            match db.delete_user(&username).await? {
-                true  => println!("Deleted user: {}", username),
-                false => println!("User not found: {}", username),
-            }
-        }
+        UserAction::Delete { username } => match db.delete_user(&username).await? {
+            true => println!("Deleted user: {}", username),
+            false => println!("User not found: {}", username),
+        },
         UserAction::Txt { target } => {
             let clean = target.split('.').next().unwrap_or(&target).to_string();
             let subdomain = match db.get_user_by_username(&clean).await {
@@ -297,7 +361,9 @@ async fn run_user_command(action: UserAction, config: Config) -> Result<(), Box<
             if values.is_empty() {
                 println!("  (none)");
             } else {
-                for (i, v) in values.iter().enumerate() { println!("  [{}] {}", i + 1, v); }
+                for (i, v) in values.iter().enumerate() {
+                    println!("  [{}] {}", i + 1, v);
+                }
             }
         }
         UserAction::Passwd => {
@@ -312,11 +378,17 @@ async fn setup_admin_password(db: &DbPool) -> Result<(), Box<dyn std::error::Err
     loop {
         let pass1 = rpassword::prompt_password("Enter new admin password: ")?;
         if pass1.len() < auth::MIN_PASSWORD_LEN {
-            println!("Password must be at least {} characters.", auth::MIN_PASSWORD_LEN);
+            println!(
+                "Password must be at least {} characters.",
+                auth::MIN_PASSWORD_LEN
+            );
             continue;
         }
         let pass2 = rpassword::prompt_password("Confirm new admin password: ")?;
-        if pass1 != pass2 { println!("Passwords do not match."); continue; }
+        if pass1 != pass2 {
+            println!("Passwords do not match.");
+            continue;
+        }
         let hash = bcrypt::hash(&pass1, 10)?;
         db.set_admin_password(&hash).await?;
         println!("Admin password configured successfully!");

@@ -60,8 +60,12 @@ pub struct Api {
     pub orphan_timeout_mins: u32,
 }
 
-fn default_cleanup_orphans() -> bool { true }
-fn default_orphan_timeout_mins() -> u32 { 30 }
+fn default_cleanup_orphans() -> bool {
+    true
+}
+fn default_orphan_timeout_mins() -> u32 {
+    30
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LogConfig {

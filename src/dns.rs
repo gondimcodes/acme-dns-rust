@@ -1,22 +1,22 @@
-use std::sync::Arc;
-use std::time::Duration;
+use crate::config::Config;
+use crate::db::DbPool;
 use hickory_server::{
-    zone_handler::{
-        ZoneHandler, ZoneType, AxfrPolicy,
-        LookupControlFlow, AuthLookup, LookupRecords, LookupOptions, LookupError,
-    },
     proto::rr::{
-        Name, RecordType, Record as DnsRecord, LowerName, TSigResponseContext,
-        rdata::{A, AAAA, NS, CNAME, TXT, SOA},
+        LowerName, Name, Record as DnsRecord, RecordType, TSigResponseContext,
+        rdata::{A, AAAA, CNAME, NS, SOA, TXT},
     },
     server::{Request, RequestInfo},
     store::in_memory::InMemoryZoneHandler,
+    zone_handler::{
+        AuthLookup, AxfrPolicy, LookupControlFlow, LookupError, LookupOptions, LookupRecords,
+        ZoneHandler, ZoneType,
+    },
 };
-use std::str::FromStr;
-use std::collections::BTreeMap;
-use crate::db::DbPool;
-use crate::config::Config;
 use moka::future::Cache;
+use std::collections::BTreeMap;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -70,32 +70,40 @@ impl AcmeDnsHandler {
                     format!("{}.{}", name_str, domain_str)
                 };
 
-                if let Ok(rec_name) = Name::from_str(&full_name_str) {
-                    if let Ok(rtype) = RecordType::from_str(rtype_str) {
-                        let parsed_rdata = match rtype {
-                            RecordType::A => {
-                                rdata_str.parse::<std::net::Ipv4Addr>().ok().map(|ip| hickory_server::proto::rr::RData::A(A(ip)))
-                            }
-                            RecordType::AAAA => {
-                                rdata_str.parse::<std::net::Ipv6Addr>().ok().map(|ip| hickory_server::proto::rr::RData::AAAA(AAAA(ip)))
-                            }
-                            RecordType::NS => {
-                                Name::from_str(&rdata_str).ok().map(|n| hickory_server::proto::rr::RData::NS(NS(n)))
-                            }
-                            RecordType::CNAME => {
-                                Name::from_str(&rdata_str).ok().map(|n| hickory_server::proto::rr::RData::CNAME(CNAME(n)))
-                            }
-                            _ => None,
-                        };
+                if let (Ok(rec_name), Ok(rtype)) = (
+                    Name::from_str(&full_name_str),
+                    RecordType::from_str(rtype_str),
+                ) {
+                    let parsed_rdata = match rtype {
+                        RecordType::A => rdata_str
+                            .parse::<std::net::Ipv4Addr>()
+                            .ok()
+                            .map(|ip| hickory_server::proto::rr::RData::A(A(ip))),
+                        RecordType::AAAA => rdata_str
+                            .parse::<std::net::Ipv6Addr>()
+                            .ok()
+                            .map(|ip| hickory_server::proto::rr::RData::AAAA(AAAA(ip))),
+                        RecordType::NS => Name::from_str(&rdata_str)
+                            .ok()
+                            .map(|n| hickory_server::proto::rr::RData::NS(NS(n))),
+                        RecordType::CNAME => Name::from_str(&rdata_str)
+                            .ok()
+                            .map(|n| hickory_server::proto::rr::RData::CNAME(CNAME(n))),
+                        _ => None,
+                    };
 
-                        if let Some(rdata) = parsed_rdata {
-                            let dns_rec = DnsRecord::from_rdata(rec_name.clone(), 86400, rdata);
-                            let rrkey = hickory_server::proto::rr::RrKey::new(rec_name.clone().into(), rtype);
-                            let record_set = records.entry(rrkey).or_insert_with(|| {
-                                hickory_server::proto::rr::RecordSet::new(rec_name.clone(), rtype, 86400)
-                            });
-                            record_set.insert(dns_rec, 86400);
-                        }
+                    if let Some(rdata) = parsed_rdata {
+                        let dns_rec = DnsRecord::from_rdata(rec_name.clone(), 86400, rdata);
+                        let rrkey =
+                            hickory_server::proto::rr::RrKey::new(rec_name.clone().into(), rtype);
+                        let record_set = records.entry(rrkey).or_insert_with(|| {
+                            hickory_server::proto::rr::RecordSet::new(
+                                rec_name.clone(),
+                                rtype,
+                                86400,
+                            )
+                        });
+                        record_set.insert(dns_rec, 86400);
                     }
                 }
             }
@@ -103,34 +111,63 @@ impl AcmeDnsHandler {
 
         // Add NS records if configured
         if !nsname.is_empty() {
-            let ns_full = if nsname.ends_with('.') { nsname.clone() } else { format!("{}.", nsname) };
+            let ns_full = if nsname.ends_with('.') {
+                nsname.clone()
+            } else {
+                format!("{}.", nsname)
+            };
             if let Ok(ns_target) = Name::from_str(&ns_full) {
-                let ns_rec = DnsRecord::from_rdata(own_domain.clone(), 86400, hickory_server::proto::rr::RData::NS(NS(ns_target)));
+                let ns_rec = DnsRecord::from_rdata(
+                    own_domain.clone(),
+                    86400,
+                    hickory_server::proto::rr::RData::NS(NS(ns_target)),
+                );
 
-                let rrkey = hickory_server::proto::rr::RrKey::new(own_domain.clone().into(), RecordType::NS);
+                let rrkey = hickory_server::proto::rr::RrKey::new(
+                    own_domain.clone().into(),
+                    RecordType::NS,
+                );
                 let record_set = records.entry(rrkey).or_insert_with(|| {
-                    hickory_server::proto::rr::RecordSet::new(own_domain.clone(), RecordType::NS, 86400)
+                    hickory_server::proto::rr::RecordSet::new(
+                        own_domain.clone(),
+                        RecordType::NS,
+                        86400,
+                    )
                 });
                 record_set.insert(ns_rec, 86400);
             }
         }
 
         // Add SOA record
-        let mname = if nsname.is_empty() { own_domain.clone() } else { Name::from_str(&if nsname.ends_with('.') { nsname } else { format!("{}.", nsname) }).unwrap_or(own_domain.clone()) };
-        let rname = if nsadmin.is_empty() { own_domain.clone() } else { Name::from_str(&if nsadmin.ends_with('.') { nsadmin } else { format!("{}.", nsadmin) }).unwrap_or(own_domain.clone()) };
+        let mname = if nsname.is_empty() {
+            own_domain.clone()
+        } else {
+            Name::from_str(&if nsname.ends_with('.') {
+                nsname
+            } else {
+                format!("{}.", nsname)
+            })
+            .unwrap_or(own_domain.clone())
+        };
+        let rname = if nsadmin.is_empty() {
+            own_domain.clone()
+        } else {
+            Name::from_str(&if nsadmin.ends_with('.') {
+                nsadmin
+            } else {
+                format!("{}.", nsadmin)
+            })
+            .unwrap_or(own_domain.clone())
+        };
 
-        let soa_data = SOA::new(
-            mname,
-            rname,
-            serial_u32,
-            86400,
-            7200,
-            3600000,
-            1,
-        );
+        let soa_data = SOA::new(mname, rname, serial_u32, 86400, 7200, 3600000, 1);
 
         let soa_name = own_domain.clone();
-        let soa_rec = DnsRecord::from_rdata(soa_name.clone(), serial_u32, hickory_server::proto::rr::RData::SOA(soa_data));
+        let soa_rec = DnsRecord::from_rdata(
+            soa_name.clone(),
+            serial_u32,
+            hickory_server::proto::rr::RData::SOA(soa_data),
+        );
 
         let rrkey = hickory_server::proto::rr::RrKey::new(soa_name.clone().into(), RecordType::SOA);
         let record_set = records.entry(rrkey).or_insert_with(|| {
@@ -138,8 +175,13 @@ impl AcmeDnsHandler {
         });
         record_set.insert(soa_rec, serial_u32);
 
-        let static_authority = InMemoryZoneHandler::new(own_domain.clone(), records, ZoneType::Primary, AxfrPolicy::Deny)
-            .map_err(|e| format!("Failed to initialize static zone records: {}", e))?;
+        let static_authority = InMemoryZoneHandler::new(
+            own_domain.clone(),
+            records,
+            ZoneType::Primary,
+            AxfrPolicy::Deny,
+        )
+        .map_err(|e| format!("Failed to initialize static zone records: {}", e))?;
 
         let txt_cache = Cache::builder()
             .max_capacity(10_000)
@@ -175,9 +217,15 @@ impl AcmeDnsHandler {
         if let Some(cached) = self.txt_cache.get(subdomain).await {
             return cached;
         }
-        let values = self.db.get_txt_for_domain(subdomain).await.unwrap_or_default();
+        let values = self
+            .db
+            .get_txt_for_domain(subdomain)
+            .await
+            .unwrap_or_default();
         if !values.is_empty() {
-            self.txt_cache.insert(subdomain.to_string(), values.clone()).await;
+            self.txt_cache
+                .insert(subdomain.to_string(), values.clone())
+                .await;
         }
         values
     }
@@ -197,6 +245,10 @@ impl ZoneHandler for AcmeDnsHandler {
         self.static_authority.axfr_policy()
     }
 
+    fn metrics_label(&self) -> &'static str {
+        self.static_authority.metrics_label()
+    }
+
     async fn lookup(
         &self,
         name: &LowerName,
@@ -210,14 +262,18 @@ impl ZoneHandler for AcmeDnsHandler {
         let name_normalized = name_str.trim_end_matches('.').to_lowercase();
         let domain_normalized = domain_str.trim_end_matches('.').to_lowercase();
 
-        let base_domain = if domain_normalized.starts_with("auth.") {
-            domain_normalized[5..].to_string()
+        let base_domain = if let Some(stripped) = domain_normalized.strip_prefix("auth.") {
+            stripped.to_string()
         } else {
             domain_normalized.clone()
         };
 
-        if !name_normalized.ends_with(&domain_normalized) && !name_normalized.ends_with(&base_domain) {
-            return LookupControlFlow::Break(Err(LookupError::ResponseCode(hickory_server::proto::op::ResponseCode::Refused)));
+        if !name_normalized.ends_with(&domain_normalized)
+            && !name_normalized.ends_with(&base_domain)
+        {
+            return LookupControlFlow::Break(Err(LookupError::ResponseCode(
+                hickory_server::proto::op::ResponseCode::Refused,
+            )));
         }
 
         // Intercept dynamic TXT queries
@@ -226,32 +282,43 @@ impl ZoneHandler for AcmeDnsHandler {
 
             let values = self.get_txt_cached(&subdomain).await;
             if !values.is_empty() {
-                let mut record_set = hickory_server::proto::rr::RecordSet::new(Name::from(name.clone()), RecordType::TXT, 1);
+                let mut record_set = hickory_server::proto::rr::RecordSet::new(
+                    Name::from(name.clone()),
+                    RecordType::TXT,
+                    1,
+                );
                 for val in values {
-                    if !val.is_empty() {
+                    if !val.is_empty()
+                        && let Ok(txt) = TXT::try_new(std::iter::once(val.into_bytes()))
+                    {
                         let txt_rec = DnsRecord::from_rdata(
                             Name::from(name.clone()),
                             1,
-                            hickory_server::proto::rr::RData::TXT(TXT::new(vec![val])),
+                            hickory_server::proto::rr::RData::TXT(txt),
                         );
                         record_set.insert(txt_rec, 1);
                     }
                 }
                 let lookup = AuthLookup::answers(
-                    LookupRecords::new(
-                        lookup_options,
-                        std::sync::Arc::new(record_set)
-                    ),
-                    None
+                    LookupRecords::new(lookup_options, std::sync::Arc::new(record_set)),
+                    None,
                 );
                 return LookupControlFlow::Break(Ok(lookup));
-            } else if self.db.get_user_by_subdomain(&subdomain).await.unwrap_or_default().is_some() {
+            } else if self
+                .db
+                .get_user_by_subdomain(&subdomain)
+                .await
+                .unwrap_or_default()
+                .is_some()
+            {
                 let lookup = AuthLookup::default();
                 return LookupControlFlow::Break(Ok(lookup));
             }
         }
 
-        self.static_authority.lookup(name, rtype, request_info, lookup_options).await
+        self.static_authority
+            .lookup(name, rtype, request_info, lookup_options)
+            .await
     }
 
     async fn search(
@@ -263,10 +330,17 @@ impl ZoneHandler for AcmeDnsHandler {
             let name = request_info.query.name();
             let rtype = request_info.query.query_type();
             let lower_name = LowerName::new(name);
-            let lookup_flow = self.lookup(&lower_name, rtype, Some(&request_info), lookup_options).await;
+            let lookup_flow = self
+                .lookup(&lower_name, rtype, Some(&request_info), lookup_options)
+                .await;
             (lookup_flow, None)
         } else {
-            (LookupControlFlow::Break(Err(LookupError::ResponseCode(hickory_server::proto::op::ResponseCode::FormErr))), None)
+            (
+                LookupControlFlow::Break(Err(LookupError::ResponseCode(
+                    hickory_server::proto::op::ResponseCode::FormErr,
+                ))),
+                None,
+            )
         }
     }
 
@@ -275,6 +349,8 @@ impl ZoneHandler for AcmeDnsHandler {
         name: &LowerName,
         lookup_options: LookupOptions,
     ) -> LookupControlFlow<AuthLookup> {
-        self.static_authority.nsec_records(name, lookup_options).await
+        self.static_authority
+            .nsec_records(name, lookup_options)
+            .await
     }
 }

@@ -22,13 +22,20 @@ pub fn correct_password(password: &str, hash: &str) -> bool {
 pub fn dummy_verify() {
     // This hash is intentionally invalid but has the right format to make bcrypt
     // spend a similar amount of time regardless of whether the user was found.
-    let _ = bcrypt::verify("dummy_password_for_timing_eq", "$2b$10$invalidsaltandhashvaluePAD");
+    let _ = bcrypt::verify(
+        "dummy_password_for_timing_eq",
+        "$2b$10$invalidsaltandhashvaluePAD",
+    );
 }
 
 /// SEG-04: validate that s is a valid TXT token (Base64/Base64URL, 1 to 255 chars)
 pub fn is_valid_acme_token(s: &str) -> bool {
     let s = s.trim();
-    !s.is_empty() && s.len() <= 255 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '=' || c == '+' || c == '/')
+    !s.is_empty()
+        && s.len() <= 255
+        && s.chars().all(|c| {
+            c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '=' || c == '+' || c == '/'
+        })
 }
 
 #[cfg(test)]
@@ -44,7 +51,10 @@ mod tests {
     #[test]
     fn test_generate_password_charset() {
         let pwd = generate_password(100);
-        assert!(pwd.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert!(
+            pwd.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        );
     }
 
     #[test]

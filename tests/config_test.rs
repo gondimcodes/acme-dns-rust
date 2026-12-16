@@ -9,8 +9,7 @@ fn cleanup_test_db() {
 #[test]
 fn test_config_load_valid() {
     cleanup_test_db();
-    let config = Config::load("tests/fixtures/test_config.toml")
-        .expect("Should load test config");
+    let config = Config::load("tests/fixtures/test_config.toml").expect("Should load test config");
     assert_eq!(config.general.domain, "auth.test.local");
     assert_eq!(config.general.nsname, "ns1.auth.test.local");
     assert_eq!(config.database.engine, "sqlite");

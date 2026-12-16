@@ -1,6 +1,6 @@
 # Technology Stack & Architecture — acme-dns-rust
 
-This document provides a comprehensive overview of the technology stack, external crates, database integration, DNS server engine, security features, and CI/CD pipelines powering **acme-dns-rust** (v1.2.4).
+This document provides a comprehensive overview of the technology stack, external crates, database integration, DNS server engine, security features, and CI/CD pipelines powering **acme-dns-rust** (v1.3.0).
 
 ---
 
@@ -31,7 +31,7 @@ This document provides a comprehensive overview of the technology stack, externa
 
 ## 4. Database Layer & Caching
 
-* **Database Driver**: [`sqlx 0.8`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L21-L23)
+* **Database Driver**: [`sqlx 0.9`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L21-L23) (`_tls-rustls-aws-lc-rs`, `libsqlite3-sys >= 0.40`)
   * **Supported Databases**: Dual support for **SQLite** (bundled) and **PostgreSQL**.
   * **Async Connections**: Fully asynchronous database queries for user registrations and TXT record lookups.
 * **High-Performance In-Memory Cache**: [`moka 0.12`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L34) and [`dashmap 6.x`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L33)
@@ -41,9 +41,9 @@ This document provides a comprehensive overview of the technology stack, externa
 
 ## 5. TLS, Cryptography & Security
 
-* **TLS Protocol Stack**: [`rustls 0.23`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L39), [`tokio-rustls 0.26`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L40), and [`axum-server 0.8`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L43) (`features = ["tls-rustls"]`)
-  * **Crypto Provider**: `ring` cryptographic provider.
-  * **Auto-TLS via ACME**: [`rustls-acme 0.11`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L45) and [`rcgen 0.13`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L44) for automatic HTTPS certificate issuance and self-signed certificate generation.
+* **TLS Protocol Stack**: [`rustls 0.23`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L39) (`prefer-post-quantum`), [`tokio-rustls 0.26`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L40), and [`axum-server 0.8`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L43) (`features = ["tls-rustls"]`)
+  * **Crypto Provider (Post-Quantum TLS 1.3)**: `aws-lc-rs` (`src/tls.rs`) prioritizing hybrid NIST FIPS 203 key exchange (`X25519MLKEM768`, `SECP256R1MLKEM768`) with classical fallback (`X25519`, `SECP256R1`, `SECP384R1`).
+  * **Auto-TLS via ACME**: [`rustls-acme 0.11`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L45) (`aws-lc-rs`) and [`rcgen 0.13`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L44) (`aws_lc_rs`) for automatic HTTPS certificate issuance and self-signed certificate generation.
 * **Password Hashing**: [`bcrypt 0.15`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L24)
   * **Usage**: Hashing credentials stored for API user authentication.
 

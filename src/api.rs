@@ -1,22 +1,22 @@
+use crate::config::Config;
+use crate::db::{DbPool, Record};
 use axum::{
-    extract::{State, Request},
-    http::{StatusCode, HeaderValue, header::STRICT_TRANSPORT_SECURITY, Method},
+    Json, Router,
+    extract::{Request, State},
+    http::{HeaderValue, Method, StatusCode, header::STRICT_TRANSPORT_SECURITY},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
 };
-use std::sync::Arc;
-use serde::{Deserialize, Serialize};
-use crate::db::{DbPool, Record};
-use crate::config::Config;
-use ipnetwork::IpNetwork;
-use std::net::{IpAddr, SocketAddr};
-use std::time::{Duration, Instant};
 use dashmap::DashMap;
-use tower_http::cors::{AllowOrigin, CorsLayer, Any};
+use ipnetwork::IpNetwork;
 use metrics::{counter, gauge};
 use metrics_exporter_prometheus::PrometheusHandle;
+use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -90,22 +90,25 @@ fn extract_client_ip(request: &Request, config: &Config) -> Option<IpAddr> {
             .get::<axum::extract::ConnectInfo<SocketAddr>>()
             .map(|c| c.0.ip());
 
-        let is_trusted = conn_ip.map(|ip| {
-            config.api.trusted_proxies.iter().any(|cidr| {
-                cidr.parse::<IpNetwork>().map(|n| n.contains(ip)).unwrap_or(false)
+        let is_trusted = conn_ip
+            .map(|ip| {
+                config.api.trusted_proxies.iter().any(|cidr| {
+                    cidr.parse::<IpNetwork>()
+                        .map(|n| n.contains(ip))
+                        .unwrap_or(false)
+                })
             })
-        }).unwrap_or(false);
+            .unwrap_or(false);
 
-        if is_trusted {
-            if let Some(hdr) = request.headers().get(&config.api.header_name) {
-                if let Ok(s) = hdr.to_str() {
-                    if let Some(first) = s.split(',').next() {
-                        if let Ok(ip) = first.trim().parse::<IpAddr>() {
-                            return Some(ip);
-                        }
-                    }
-                }
-            }
+        if is_trusted
+            && let Some(ip) = request
+                .headers()
+                .get(&config.api.header_name)
+                .and_then(|hdr| hdr.to_str().ok())
+                .and_then(|s| s.split(',').next())
+                .and_then(|first| first.trim().parse::<IpAddr>().ok())
+        {
+            return Some(ip);
         }
     }
 
@@ -122,8 +125,7 @@ async fn rate_limiting_middleware(
     next: Next,
 ) -> Response {
     // SEG-01: use real client IP (resolves proxy bypass issue)
-    let ip = extract_client_ip(&request, &config)
-        .unwrap_or(IpAddr::from([0, 0, 0, 0]));
+    let ip = extract_client_ip(&request, &config).unwrap_or(IpAddr::from([0, 0, 0, 0]));
 
     let now = Instant::now();
     // PERF-WARN-1 fix: cleanup de entradas stale movido para background task em create_router.
@@ -161,7 +163,8 @@ pub fn create_router(state: AppState) -> Router {
             interval.tick().await;
             let now = Instant::now();
             general_map.retain(|_, s| now.duration_since(s.last_update) < Duration::from_secs(300));
-            register_limiter_cleanup.retain(|_, t| now.duration_since(*t) < Duration::from_secs(300));
+            register_limiter_cleanup
+                .retain(|_, t| now.duration_since(*t) < Duration::from_secs(300));
         }
     });
 
@@ -172,7 +175,11 @@ pub fn create_router(state: AppState) -> Router {
     {
         AllowOrigin::any()
     } else {
-        let origins: Vec<HeaderValue> = state.config.api.corsorigins.iter()
+        let origins: Vec<HeaderValue> = state
+            .config
+            .api
+            .corsorigins
+            .iter()
             .filter_map(|o| o.parse::<HeaderValue>().ok())
             .collect();
         AllowOrigin::list(origins)
@@ -184,16 +191,17 @@ pub fn create_router(state: AppState) -> Router {
         .allow_headers(Any);
 
     let metrics_handle = Arc::clone(&state.metrics_handle);
-    let mut router = Router::new()
-        .route("/health", get(health_check))
-        .route("/metrics", get(move || {
+    let mut router = Router::new().route("/health", get(health_check)).route(
+        "/metrics",
+        get(move || {
             let handle = Arc::clone(&metrics_handle);
             async move {
                 // Update active connections gauge
                 gauge!("acme_dns_active_connections").set(0.0);
                 handle.render()
             }
-        }));
+        }),
+    );
 
     if !state.config.api.disable_registration {
         router = router.route("/register", post(register));
@@ -201,7 +209,10 @@ pub fn create_router(state: AppState) -> Router {
 
     let protected = Router::new()
         .route("/update", post(update))
-        .route_layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        ))
         .with_state(state.clone());
 
     let mut app = router
@@ -245,13 +256,9 @@ fn is_valid_acme_token(s: &str) -> bool {
     crate::auth::is_valid_acme_token(s)
 }
 
-async fn register(
-    State(state): State<AppState>,
-    request: Request,
-) -> impl IntoResponse {
+async fn register(State(state): State<AppState>, request: Request) -> impl IntoResponse {
     // ARQ-04: strict per-IP rate limit for /register — 1 req per 60 seconds
-    let ip = extract_client_ip(&request, &state.config)
-        .unwrap_or(IpAddr::from([0, 0, 0, 0]));
+    let ip = extract_client_ip(&request, &state.config).unwrap_or(IpAddr::from([0, 0, 0, 0]));
 
     // ARQ-WARN-1 fix: usa state.register_limiter em vez de OnceLock estático global.
     // Atomização via Entry API para mitigar race condition em requisições paralelas simultâneas.
@@ -302,8 +309,11 @@ async fn register(
         if cidr.parse::<IpNetwork>().is_err() {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(ErrorResponse { error: "invalid_allowfrom_cidr".to_string() }),
-            ).into_response();
+                Json(ErrorResponse {
+                    error: "invalid_allowfrom_cidr".to_string(),
+                }),
+            )
+                .into_response();
         }
     }
 
@@ -320,14 +330,18 @@ async fn register(
                     subdomain,
                     allowfrom: allow_from,
                 }),
-            ).into_response()
+            )
+                .into_response()
         }
         Err(e) => {
             counter!("acme_dns_register_total", "status" => "error").increment(1);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse { error: e.to_string() }),
-            ).into_response()
+                Json(ErrorResponse {
+                    error: e.to_string(),
+                }),
+            )
+                .into_response()
         }
     }
 }
@@ -336,25 +350,20 @@ async fn register(
 #[derive(Clone)]
 struct AuthenticatedUser(Record);
 
-async fn auth_middleware(
-    State(state): State<AppState>,
-    request: Request,
-    next: Next,
-) -> Response {
+async fn auth_middleware(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let (mut parts, body) = request.into_parts();
 
     let headers = &parts.headers;
-    let user_header = headers.get("X-Api-User")
-        .and_then(|h| h.to_str().ok());
-    let key_header = headers.get("X-Api-Key")
-        .and_then(|h| h.to_str().ok());
+    let user_header = headers.get("X-Api-User").and_then(|h| h.to_str().ok());
+    let key_header = headers.get("X-Api-Key").and_then(|h| h.to_str().ok());
 
     if let (Some(uname), Some(key)) = (user_header, key_header) {
         match state.db.get_user_by_username(uname).await {
             Ok(Some(record)) => {
                 if crate::auth::correct_password(key, &record.password_hash) {
                     // SEG-01/SEG-02: extract real client IP respecting trusted_proxies
-                    let full_request = Request::from_parts(parts.clone(), axum::body::Body::empty());
+                    let full_request =
+                        Request::from_parts(parts.clone(), axum::body::Body::empty());
                     let client_ip = extract_client_ip(&full_request, &state.config);
                     drop(full_request);
 
@@ -365,7 +374,9 @@ async fn auth_middleware(
                             None => return StatusCode::UNAUTHORIZED.into_response(),
                         };
                         let allowed = record.allow_from.iter().any(|cidr| {
-                            cidr.parse::<IpNetwork>().map(|n| n.contains(ip)).unwrap_or(false)
+                            cidr.parse::<IpNetwork>()
+                                .map(|n| n.contains(ip))
+                                .unwrap_or(false)
                         });
                         if !allowed {
                             return StatusCode::UNAUTHORIZED.into_response();
@@ -388,10 +399,7 @@ async fn auth_middleware(
     StatusCode::UNAUTHORIZED.into_response()
 }
 
-async fn update(
-    State(state): State<AppState>,
-    request: Request,
-) -> impl IntoResponse {
+async fn update(State(state): State<AppState>, request: Request) -> impl IntoResponse {
     let user_record = match request.extensions().get::<AuthenticatedUser>() {
         Some(AuthenticatedUser(rec)) => rec.clone(),
         None => return StatusCode::UNAUTHORIZED.into_response(),
@@ -411,33 +419,39 @@ async fn update(
     if payload.subdomain != user_record.subdomain {
         return (
             StatusCode::BAD_REQUEST,
-            Json(ErrorResponse { error: "subdomain_mismatch".to_string() }),
-        ).into_response();
+            Json(ErrorResponse {
+                error: "subdomain_mismatch".to_string(),
+            }),
+        )
+            .into_response();
     }
 
     // SEG-04: validate txt is a valid Base64URL ACME token (exactly 43 chars)
     if !is_valid_acme_token(&payload.txt) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(ErrorResponse { error: "invalid_txt_value".to_string() }),
-        ).into_response();
+            Json(ErrorResponse {
+                error: "invalid_txt_value".to_string(),
+            }),
+        )
+            .into_response();
     }
 
     match state.db.update_txt(&payload.subdomain, &payload.txt).await {
         Ok(_) => {
             state.txt_cache.invalidate(&payload.subdomain).await;
             counter!("acme_dns_update_total", "status" => "success").increment(1);
-            (
-                StatusCode::OK,
-                Json(UpdateResponse { txt: payload.txt }),
-            ).into_response()
+            (StatusCode::OK, Json(UpdateResponse { txt: payload.txt })).into_response()
         }
         Err(_) => {
             counter!("acme_dns_update_total", "status" => "error").increment(1);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse { error: "db_error".to_string() }),
-            ).into_response()
+                Json(ErrorResponse {
+                    error: "db_error".to_string(),
+                }),
+            )
+                .into_response()
         }
     }
 }

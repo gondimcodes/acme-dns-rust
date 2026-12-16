@@ -16,9 +16,9 @@ async fn test_cleanup_orphan_records() {
     // Create an empty file so SQLite can open it
     let _ = std::fs::File::create(&db_path_str);
 
-    let mut config = Config::load("tests/fixtures/test_config.toml")
-        .expect("Should load test config");
-    
+    let mut config =
+        Config::load("tests/fixtures/test_config.toml").expect("Should load test config");
+
     // Override connection string to use the absolute target path
     config.database.connection = db_path_str.clone();
 
@@ -28,7 +28,10 @@ async fn test_cleanup_orphan_records() {
     let (username, _password, _subdomain) = db.register(vec![]).await.expect("Should register");
 
     // Check user exists
-    let user = db.get_user_by_username(&username.to_string()).await.unwrap();
+    let user = db
+        .get_user_by_username(&username.to_string())
+        .await
+        .unwrap();
     assert!(user.is_some());
 
     // 2. Perform cleanup with -1 seconds timeout (simulating immediate timeout)
@@ -36,19 +39,27 @@ async fn test_cleanup_orphan_records() {
     assert_eq!(cleaned, 1);
 
     // Verify user was deleted (because it had no TXT records)
-    let user = db.get_user_by_username(&username.to_string()).await.unwrap();
+    let user = db
+        .get_user_by_username(&username.to_string())
+        .await
+        .unwrap();
     assert!(user.is_none());
 
     // 3. Register another user but add a TXT record for it
     let (username2, _password, subdomain2) = db.register(vec![]).await.unwrap();
-    db.update_txt(&subdomain2, "dGhpcyBpcyBhIHZhbGlkIHRva2VuIHRlc3QAcmeToken_").await.unwrap();
+    db.update_txt(&subdomain2, "dGhpcyBpcyBhIHZhbGlkIHRva2VuIHRlc3QAcmeToken_")
+        .await
+        .unwrap();
 
     // Perform cleanup again with -1 seconds timeout
     let cleaned = db.cleanup_orphan_records(-1).await.unwrap();
     // Should NOT delete because it has a TXT record
     assert_eq!(cleaned, 0);
 
-    let user2 = db.get_user_by_username(&username2.to_string()).await.unwrap();
+    let user2 = db
+        .get_user_by_username(&username2.to_string())
+        .await
+        .unwrap();
     assert!(user2.is_some());
     cleanup_test_db(&db_path_str);
 }
