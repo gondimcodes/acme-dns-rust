@@ -1,5 +1,23 @@
 # Changelog — acme-dns-rust
 
+## [1.3.1] — 2026-12-30
+
+This maintenance release upgrades the embedded ACME TLS stack (`rustls-acme` and `rcgen`) for dependency hygiene and forward compatibility with Let's Encrypt's December 2026 cryptographic algorithm recommendations.
+
+### 🔐 Cryptography & ACME Stack Upgrade
+- **Upgraded `rustls-acme` (`0.11.1 -> 0.16.0`) and `rcgen` (`0.13.2 -> 0.14.12`)**:
+  - End-entity HTTPS certificates issued via `tls = "letsencrypt"` now default to **ECDSA P-384** (`KeyType::EcdsaP384`), aligning directly with Let's Encrypt's `2026-12-03` guidance.
+  - Adds crate-level support for selectable `KeyType` / ACME profiles (`EcdsaP256`, `EcdsaP384`, `Rsa2048`, `Rsa3072`, `Rsa4096`, and `MlDsa44` for staging MTCs) and atomic `DirCache` writes via `tempfile`.
+  - Note: ACME account keys and ephemeral `TLS-ALPN-01` challenge certificates inside `rustls-acme 0.16.0` remain ECDSA P-256.
+  - Operational note: Because `DirCache` keys now include `CertType`, existing `0.11` caches will automatically trigger issuance of a fresh ECDSA P-384 certificate on first startup.
+- **Explicit PQC `CryptoProvider` Wiring (`src/main.rs`)**: Switched `AcmeConfig::new(...)` to `AcmeConfig::new_with_provider(..., Arc::new(acme_dns_rust::tls::build_pqc_crypto_provider()))` so the `aws-lc-rs` provider prioritizing `X25519MLKEM768` and `SECP256R1MLKEM768` is passed explicitly into `rustls-acme`.
+- **Dependency Hygiene (`Cargo.toml`)**: Enabled the `webpki-roots` feature directly on `rustls-acme` and removed the unused direct `webpki-roots 0.26` dependency (eliminating duplicate `webpki-roots` entries and the `cargo::unused_dependencies` warning).
+
+### 🧪 Tests
+- Added `test_acme_default_cert_type_is_ecdsa_p384` in `src/tls.rs` asserting that `rustls_acme::CertType::default().key_type` remains `KeyType::EcdsaP384`.
+
+---
+
 ## [1.3.0] / acme-dns-client-rust [1.1.0] — 2026-12-16
 
 This release introduces **Post-Quantum Cryptography (TLS 1.3 ML-KEM)** across both the server (`acme-dns-rust`) and CLI client (`acme-dns-client-rust`), removes legacy `ring`/`openssl` TLS backends, eliminates panics on startup/shutdown in `main.rs`, resolves all reported RustSec advisories, and modernizes codebase idioms under Rust 2024.

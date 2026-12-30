@@ -68,4 +68,12 @@ mod tests {
             rustls::NamedGroup::X25519MLKEM768
         );
     }
+
+    #[test]
+    fn test_acme_default_cert_type_is_ecdsa_p384() {
+        assert_eq!(
+            rustls_acme::CertType::default().key_type,
+            rustls_acme::KeyType::EcdsaP384
+        );
+    }
 }

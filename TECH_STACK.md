@@ -1,6 +1,6 @@
 # Technology Stack & Architecture — acme-dns-rust
 
-This document provides a comprehensive overview of the technology stack, external crates, database integration, DNS server engine, security features, and CI/CD pipelines powering **acme-dns-rust** (v1.3.0).
+This document provides a comprehensive overview of the technology stack, external crates, database integration, DNS server engine, security features, and CI/CD pipelines powering **acme-dns-rust** (v1.3.1).
 
 ---
 
@@ -43,7 +43,7 @@ This document provides a comprehensive overview of the technology stack, externa
 
 * **TLS Protocol Stack**: [`rustls 0.23`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L39) (`prefer-post-quantum`), [`tokio-rustls 0.26`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L40), and [`axum-server 0.8`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L43) (`features = ["tls-rustls"]`)
   * **Crypto Provider (Post-Quantum TLS 1.3)**: `aws-lc-rs` (`src/tls.rs`) prioritizing hybrid NIST FIPS 203 key exchange (`X25519MLKEM768`, `SECP256R1MLKEM768`) with classical fallback (`X25519`, `SECP256R1`, `SECP384R1`).
-  * **Auto-TLS via ACME**: [`rustls-acme 0.11`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L45) (`aws-lc-rs`) and [`rcgen 0.13`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L44) (`aws_lc_rs`) for automatic HTTPS certificate issuance and self-signed certificate generation.
+  * **Auto-TLS via ACME**: [`rustls-acme 0.16`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L44) (`aws-lc-rs`, `webpki-roots`) and [`rcgen 0.14`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L43) (`aws_lc_rs`) for automatic HTTPS certificate issuance defaulting to **ECDSA P-384** (with optional `RSA-2048/3072/4096` and `ML-DSA-44` support in `rustls-acme 0.16`).
 * **Password Hashing**: [`bcrypt 0.15`](file:///home/gondim/projetos/acme-dns-rust/Cargo.toml#L24)
   * **Usage**: Hashing credentials stored for API user authentication.
 

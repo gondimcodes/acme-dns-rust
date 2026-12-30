@@ -194,9 +194,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .unwrap_or_else(|| "api-certs".to_string());
                     let contact_email = config.api.notification_email.clone().unwrap_or_default();
                     info!("ACME Let's Encrypt (staging: {}) on {}", staging, api_addr);
-                    let mut acme_config = AcmeConfig::new([config.general.domain.clone()])
-                        .directory_lets_encrypt(!staging)
-                        .cache(DirCache::new(cache_dir));
+                    let mut acme_config = AcmeConfig::new_with_provider(
+                        [config.general.domain.clone()],
+                        Arc::new(acme_dns_rust::tls::build_pqc_crypto_provider()),
+                    )
+                    .directory_lets_encrypt(!staging)
+                    .cache(DirCache::new(cache_dir));
                     if !contact_email.is_empty() {
                         acme_config = acme_config.contact_push(format!("mailto:{}", contact_email));
                     }
